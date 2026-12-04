@@ -35,8 +35,11 @@ def _api_key() -> str | None:
 def st_secrets_key() -> str | None:
     import streamlit as st
     try:
-        if "LLM_API_KEY" in st.secrets:
-            return str(st.secrets["LLM_API_KEY"]).strip() or None
+        for secret_name in ("TECHPULSE_LLM_API_KEY", "LLM_API_KEY", "OPENAI_API_KEY"):
+            if secret_name in st.secrets:
+                val = str(st.secrets[secret_name]).strip()
+                if val:
+                    return val
     except Exception:
         pass
     return None

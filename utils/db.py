@@ -63,19 +63,18 @@ def get_database_url() -> str:
     """
     url = os.getenv("DATABASE_URL")
 
-    # Check Streamlit secrets if not found in env
     if not url:
         try:
             import streamlit as st
-            if hasattr(st, "secrets") and "DATABASE_URL" in st.secrets:
-                url = st.secrets["DATABASE_URL"]
+            if "DATABASE_URL" in st.secrets:
+                url = str(st.secrets["DATABASE_URL"]).strip()
         except Exception:
             pass
 
     if not url:
         raise ValueError(
-            "DATABASE_URL is not configured. Set DATABASE_URL in your .env file "
-            "or in Streamlit secrets (e.g. postgresql+psycopg://user:pass@localhost:5432/dbname)."
+            "DATABASE_URL is not configured. Set DATABASE_URL in st.secrets "
+            "or .env (e.g. postgresql+psycopg://user:pass@localhost:5432/dbname)."
         )
 
     return normalize_database_url(url)
@@ -84,15 +83,12 @@ def get_database_url() -> str:
 def is_database_configured() -> bool:
     """Check whether a DATABASE_URL has been defined in environment or secrets."""
     try:
-        url = os.getenv("DATABASE_URL")
-        if url:
+        if os.getenv("DATABASE_URL"):
             return True
         import streamlit as st
-        if hasattr(st, "secrets") and "DATABASE_URL" in st.secrets:
-            return True
+        return "DATABASE_URL" in st.secrets and bool(str(st.secrets["DATABASE_URL"]).strip())
     except Exception:
-        pass
-    return False
+        return False
 
 
 def _create_configured_engine(url: str) -> Engine:

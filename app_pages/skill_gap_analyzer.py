@@ -1,88 +1,100 @@
-import streamlit as st
+"""Skill coverage comparison, role demand chart, and staged learning roadmap."""
+
 import pandas as pd
-import plotly.graph_objects as go
-from utils.theme import (apply_base_css, page_header, section_title,
-                         empty_state, kpi_row, PALETTE)
-from utils.data_loader import load_data, get_dataset_date_range, SKILL_CATEGORIES, ROLE_PRESETS
+import streamlit as st
+
+from src.learning_roadmap import ROADMAP_NOTE, STATUSES, build_roadmap
+from src.skill_demand import role_skill_demand
+from src.skill_gap_analyzer import COVERAGE_NOTE, analyze_skill_gap
+from src.skill_prioritization import PRIORITY_METHOD, priority_counts, rank_missing_skills
 from utils import auth
-from src.skill_gap_analyzer import analyze_skill_gap, gap_table, COVERAGE_NOTE
-from src.skill_demand import global_skill_demand, role_skill_demand, role_posting_counts
-from src.skill_prioritization import rank_missing_skills, priority_counts, PRIORITY_METHOD
-from src.learning_roadmap import build_roadmap, ROADMAP_NOTE, STATUSES
+from utils.charts import horizontal_bar_chart, render_chart
+from utils.data_loader import get_dataset_date_range, load_data
+from utils.theme import kpi_row, page_header
 
-df = load_data()
-_latest = get_dataset_date_range()["latest"]
-_latest_str = f"{_latest:%b %Y}" if _latest is not None else "unknown"
+try:
+    with st.spinner("Loading dataset..."):
+        df = load_data()
+except Exception as exc:
+    st.error(f"Could not load dataset: {exc}", icon=":material/error:")
+    st.stop()
 
-apply_base_css()
-page_header(":material/swap_vert:", "Skill Gap Analyzer",
-            f"Compare your skills against the skills actually required by postings in the "
-            f"cleaned dataset (latest records {_latest_str}) and get a staged learning "
-            "roadmap. All demand statistics come from the dataset — nothing is invented.")
+latest_ts = get_dataset_date_range().get("latest")
+latest_label = f"{latest_ts:%b %Y}" if latest_ts is not None else "latest snapshot"
+
+page_header(
+    "",
+    "Skill gap analyzer",
+    f"Compare your skills against postings for a target role (dataset through {latest_label}) and plan what to learn next.",
+)
 
 available_skills = sorted(
-    {s for lst in df["parsed_skills"] for s in (lst or [])} | set(df["parsed_skills"].explode().dropna().astype(str))
+    {s for lst in df["parsed_skills"] for s in (lst or [])}
+    | set(df["parsed_skills"].explode().dropna().astype(str))
 )
 roles = sorted(df["job_role"].dropna().unique()) if "job_role" in df.columns else []
 
-# ── Step 2: User profile ─────────────────────────────────────────────────────
 with st.container(border=True):
-    st.markdown("**Your profile**")
-    pcol1, pcol2 = st.columns(2)
+    st.subheader("Target role and current skills")
+    pcol1, pcol2 = st.columns(2, gap="large")
     with pcol1:
         target_role = st.selectbox("Target job role", roles, key="sga_role")
-        experience = st.selectbox(
-            "Experience level (optional, informational only)",
+        st.selectbox(
+            "Experience level (informational)",
             ["Not specified", "Entry", "Mid", "Senior"],
             key="sga_exp",
         )
-        weekly_hours = st.slider("Learning time availability (hours/week)", 0, 40, 5, 1, key="sga_hours")
-        st.caption("Time budget is planning context only — no duration is promised.")
+        weekly_hours = st.slider("Weekly study hours", 0, 40, 5, 1, key="sga_hours")
+        st.caption("Used as context in the roadmap; does not predict completion dates.")
     with pcol2:
         default_skills = st.session_state.get("skill_multiselect", ["python", "sql"])
         chosen = st.multiselect(
-            "Current technical skills (multi-select)",
+            "Your technical skills",
             options=available_skills,
             default=[s for s in default_skills if s in available_skills],
             key="sga_skills",
         )
-        if st.button("Import skills from Career matcher", icon=":material/download:",
-                     disabled=not st.session_state.get("skill_multiselect")):
-            st.session_state["sga_skills"] = [
-                s for s in st.session_state["skill_multiselect"] if s in available_skills
-            ]
-            st.rerun()
-        if st.button("Import skills from Resume Analyzer", icon=":material/history_edu:",
-                     disabled=not st.session_state.get("resume_skills")):
-            st.session_state["sga_skills"] = [
-                s for s in st.session_state.get("resume_skills", []) if s in available_skills
-            ]
-            st.rerun()
+        with st.container(horizontal=True):
+            if st.button(
+                "Load from Career matcher",
+                icon=":material/download:",
+                disabled=not st.session_state.get("skill_multiselect"),
+            ):
+                st.session_state["sga_skills"] = [
+                    s for s in st.session_state["skill_multiselect"] if s in available_skills
+                ]
+                st.rerun()
+            if st.button(
+                "Load from Resume analyzer",
+                icon=":material/history_edu:",
+                disabled=not st.session_state.get("resume_skills"),
+            ):
+                st.session_state["sga_skills"] = [
+                    s for s in st.session_state.get("resume_skills", []) if s in available_skills
+                ]
+                st.rerun()
 
 if not chosen:
-    st.info("Select at least one skill and a target role to run the gap analysis.", icon=":material/info:")
+    st.info("Select at least one skill and a target role to analyze skill gaps.", icon=":material/info:")
     st.stop()
 
-# ── Step 4: Skill gap analysis ───────────────────────────────────────────────
 result = analyze_skill_gap(chosen, target_role, df)
 if not result.is_known_role:
-    st.warning(f"No postings found for role “{target_role}” in the dataset — nothing was invented. "
-               "Pick another role.", icon=":material/warning:")
+    st.warning(f"No postings found for '{target_role}' in the dataset. Pick another role.", icon=":material/warning:")
     st.stop()
 
-st.divider()
-section_title("Skill coverage", ":material/radar:")
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Skill coverage", f"{result.coverage_pct:.0f}%", border=True)
-c2.metric("Matched skills", f"{result.matched_count}/{result.required_count}", border=True)
-c3.metric("Missing skills", str(len(result.missing)), border=True)
-c4.metric("Postings analyzed", str(result.analyzed_postings), border=True)
+st.space("small")
+kpi_row([
+    {"label": "Skill coverage", "value": f"{result.coverage_pct:.0f}%"},
+    {"label": "Matched skills", "value": f"{result.matched_count}/{result.required_count}"},
+    {"label": "Missing skills", "value": str(len(result.missing))},
+    {"label": "Postings analyzed", "value": str(result.analyzed_postings)},
+])
 st.progress(result.coverage_pct / 100.0 if result.coverage_pct else 0.0)
 st.caption(COVERAGE_NOTE)
 
-# Save analysis to user profile history when explicitly requested
 if auth.is_authenticated():
-    if st.button("Save Skill Gap Analysis", icon=":material/save:", type="primary", key="save_skill_gap"):
+    if st.button("Save analysis", icon=":material/save:", type="primary", key="save_skill_gap"):
         ok, msg = auth.add_history(
             st.session_state["user"]["id"],
             "skill_gap",
@@ -91,91 +103,110 @@ if auth.is_authenticated():
                 "coverage_pct": float(result.coverage_pct),
                 "n_skills": len(chosen),
                 "matched_skills": list(result.matched)[:20],
-                "missing_skills": list(result.missing)[:20]
-            }
+                "missing_skills": list(result.missing)[:20],
+            },
         )
         if ok:
-            st.success("Skill gap analysis saved to your history!")
+            st.success("Analysis saved to history.")
         else:
-            st.error(f"Unable to save: {msg}")
+            st.error(f"Could not save analysis: {msg}")
 
-if result.matched:
-    st.markdown("**:material/check: Matching skills**")
-    st.markdown(" ".join(f":green-badge[{s}]" for s in result.matched[:30]))
-if result.missing:
-    st.markdown("**:material/close: Missing skills**")
-    st.markdown(" ".join(f":red-badge[{s}]" for s in result.missing[:30]))
+col_matched, col_missing = st.columns(2, gap="medium")
+with col_matched:
+    if result.matched:
+        st.markdown("**Matched skills**")
+        st.markdown(" ".join(f":green-badge[{s}]" for s in result.matched[:30]))
+with col_missing:
+    if result.missing:
+        st.markdown("**Missing skills**")
+        st.markdown(" ".join(f":red-badge[{s}]" for s in result.missing[:30]))
 
-# ── Step 3: Skill demand chart ───────────────────────────────────────────────
-st.divider()
-section_title("Skill demand for this role", ":material/trending_up:")
+st.space("small")
 demand = role_skill_demand(df, target_role, top_n=15)
 if not demand.empty:
-    plot_df = demand.sort_values("pct_of_role_postings", ascending=True)
-    fig = go.Figure(go.Bar(
-        x=plot_df["pct_of_role_postings"],
-        y=plot_df["skill"],
-        orientation="h",
-        marker_color=[PALETTE[3] if s in result.matched else PALETTE[1]
-                      for s in plot_df["skill"]],
-        hovertemplate="%{y}: required in %{x:.0f}% of role postings<extra></extra>",
-    ))
-    fig.update_layout(
-        xaxis_title="% of role postings requiring the skill",
-        yaxis_title="Skill",
-        height=420,
-    )
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False},
-                    key="skill_demand_chart")
-    st.caption(f"Based on {result.analyzed_postings} postings for {target_role} in the dataset. "
-               "Green bars = skills you already have.")
+    with st.container(border=True):
+        top_req = demand.iloc[0]["skill"]
+        top_req_pct = float(demand.iloc[0]["pct_of_role_postings"])
+        fig = horizontal_bar_chart(
+            demand,
+            x_col="pct_of_role_postings",
+            y_col="skill",
+            title=f"{top_req.title()} is required in {top_req_pct:.0f}% of {target_role} postings (red = skills you have)",
+            xaxis_title="% of role postings requiring skill",
+            highlight_set=set(result.matched),
+            hover_suffix="% of postings",
+            height=420,
+        )
+        render_chart(fig, key="skill_demand_chart", alt=f"Skill demand bar chart for {target_role}")
+        st.caption(f"Computed across {result.analyzed_postings} postings for {target_role}. Red bars mark skills already in your selection.")
 
-# ── Step 5: Priority ranking ─────────────────────────────────────────────────
-st.divider()
-section_title("Missing-skill priority ranking", ":material/low_priority:")
+st.space("small")
 ranked = rank_missing_skills(result.missing, role_skill_demand(df, target_role, top_n=None))
 counts = priority_counts(ranked)
-if ranked:
-    pc1, pc2, pc3 = st.columns(3)
-    pc1.metric("High priority", counts["high"], border=True)
-    pc2.metric("Medium priority", counts["medium"], border=True)
-    pc3.metric("Low priority", counts["low"], border=True)
-    prio_df = pd.DataFrame([{
-        "skill": sp.skill, "priority": sp.priority.title(),
-        "demand (% of postings)": sp.demand_score,
-    } for sp in ranked])
-    st.dataframe(prio_df, width="stretch", hide_index=True)
-    st.caption(PRIORITY_METHOD)
-else:
-    st.success("No missing skills — you cover every skill listed across this role's postings "
-               "in the dataset. Coverage is not a hiring guarantee.", icon=":material/celebration:")
 
-# ── Step 6: Roadmap ──────────────────────────────────────────────────────────
-st.divider()
-section_title("Personalized learning roadmap", ":material/map:")
+with st.container(border=True):
+    st.subheader("Missing skills by priority")
+    if ranked:
+        kpi_row([
+            {"label": "High priority", "value": str(counts["high"])},
+            {"label": "Medium priority", "value": str(counts["medium"])},
+            {"label": "Low priority", "value": str(counts["low"])},
+        ])
+        prio_df = pd.DataFrame([
+            {
+                "Skill": sp.skill,
+                "Priority": sp.priority.title(),
+                "Role demand (%)": round(float(sp.demand_score), 1),
+            }
+            for sp in ranked
+        ])
+        st.dataframe(
+            prio_df,
+            width="stretch",
+            hide_index=True,
+            alt="Prioritized table of missing skills ranked by posting frequency",
+        )
+        st.caption(PRIORITY_METHOD)
+    else:
+        st.success("Your selected skills cover every requirement listed for this role in the dataset.")
+
+st.space("small")
 roadmap = build_roadmap(ranked, target_role, weekly_hours)
-if roadmap.items:
-    pr1, pr2 = st.columns(2)
-    prog = roadmap.progress_summary()
-    pr1.metric("Roadmap progress", f"{prog['completion_pct']:.0f}%", border=True)
-    pr2.metric("Completed / total", f"{prog['completed']}/{prog['total']}", border=True)
-    st.progress(prog["completion_pct"] / 100.0)
+with st.container(border=True):
+    st.subheader("Study roadmap")
+    if roadmap.items:
+        prog = roadmap.progress_summary()
+        kpi_row([
+            {"label": "Roadmap completion", "value": f"{prog['completion_pct']:.0f}%"},
+            {"label": "Items completed", "value": f"{prog['completed']}/{prog['total']}"},
+        ])
+        st.progress(prog["completion_pct"] / 100.0)
 
-    for stage in range(1, roadmap.n_stages + 1):
-        items = roadmap.stage_items(stage)
-        label = {1: "Stage 1 — High priority", 2: "Stage 2 — Medium priority",
-                 3: "Stage 3 — Low priority"}.get(stage, f"Stage {stage}")
-        with st.expander(f"{label} ({len(items)} skills)", icon=":material/flag:"):
-            for it in items:
-                i1, i2 = st.columns([3, 1])
-                i1.markdown(f"**{it.skill}** — demand {it.demand_score:.0f}% of postings")
-                i2.selectbox(
-                    "Status", STATUSES, key=f"roadmap_status_{it.skill}",
+        stage_labels = {
+            1: "Stage 1: High priority",
+            2: "Stage 2: Medium priority",
+            3: "Stage 3: Low priority",
+        }
+        available_stages = [s for s in range(1, roadmap.n_stages + 1) if roadmap.stage_items(s)]
+        if available_stages:
+            chosen_stage = st.segmented_control(
+                "Roadmap stage",
+                options=available_stages,
+                format_func=lambda s: f"{stage_labels.get(s, f'Stage {s}')} ({len(roadmap.stage_items(s))})",
+                default=available_stages[0],
+            )
+            active_stage = chosen_stage if chosen_stage is not None else available_stages[0]
+            for it in roadmap.stage_items(active_stage):
+                col_item, col_status = st.columns([3, 1])
+                col_item.markdown(f"**{it.skill}** — listed in {it.demand_score:.0f}% of postings")
+                col_status.selectbox(
+                    f"Status for {it.skill}",
+                    STATUSES,
+                    key=f"roadmap_status_{it.skill}",
                     label_visibility="collapsed",
                 )
-    st.caption(ROADMAP_NOTE)
-else:
-    st.caption("Nothing to learn — your skill set covers all role requirements in the dataset.")
+        st.caption(ROADMAP_NOTE)
+    else:
+        st.caption("No missing skills remain for this target role.")
 
-st.caption("Skill coverage is a curriculum-planning indicator, NOT a hiring probability. "
-           "Demand statistics reflect historical postings only.")
+st.caption("Skill coverage measures curriculum overlap with historical postings, not hiring odds.")
